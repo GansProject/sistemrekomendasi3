@@ -1,0 +1,10 @@
+node_modules/
+__pycache__/
+.env
+
+venv/
+__pycache__/
+
+.venv/
+data/raw/
+__pycache__/

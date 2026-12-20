@@ -1,0 +1,481 @@
+import ast
+import math
+import zlib
+from html import escape
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import streamlit as st
+import streamlit.components.v1 as components
+
+FITUR = ["acousticness", "danceability", "energy", "instrumentalness",
+         "liveness", "speechiness", "valence", "loudness", "tempo"]
+# Fitur yang ditampilkan ke pengguna: (nama mudah dipahami, kata sifat untuk ringkasan)
+FITUR_UTAMA = {"energy": ("Energi", "bertenaga"), "valence": ("Keceriaan", "ceria"),
+               "danceability": ("Enak untuk joget", "enak untuk joget"), "acousticness": ("Akustik", "akustik")}
+# 7 fitur berskala 0-1 untuk radar chart
+RADAR = ["acousticness", "danceability", "energy", "instrumentalness", "liveness", "speechiness", "valence"]
+NAMA_RADAR = ["Akustik", "Joget", "Energi", "Instrumen", "Live", "Lirik", "Ceria"]
+ALGORITMA = ["Cosine Similarity", "KNN (Euclidean)"]
+PENJELASAN = {ALGORITMA[0]: "membandingkan pola karakter lagu",
+              ALGORITMA[1]: "membandingkan jarak antar lagu"}
+MENU = ["Rekomendasi Lagu", "Perbandingan Algoritma", "Favorit"]
+IKON = {MENU[0]: "\U0001F3E0", MENU[1]: "\u2696\uFE0F", MENU[2]: "\u2764\uFE0F"}
+ROOT = Path(__file__).parent
+DATA = ROOT / "data" / "lagu_indo.csv"
+
+st.set_page_config(page_title="Rekomendasi Musik Indonesia", page_icon="\U0001F3B5", layout="wide")
+st.session_state.setdefault("favorit", [])
+
+
+def baca_genre(teks):
+    try:
+        return set(ast.literal_eval(teks))
+    except (ValueError, SyntaxError, TypeError):
+        return set()
+
+
+@st.cache_data
+def muat(path):
+    df = pd.read_csv(path).dropna(subset=FITUR + ["artists"])
+    df = df.drop_duplicates("artists").drop_duplicates("track_id").reset_index(drop=True)
+    df["set_genre"] = df["genres"].apply(baca_genre)
+    x = df[FITUR].to_numpy(float)
+    std = x.std(axis=0)
+    z = (x - x.mean(axis=0)) / np.where(std == 0, 1, std)
+    return df, z
+
+
+def rekomendasi(z, i, n, algoritma, kandidat, q=None):
+    q = z[i] if q is None else q
+    if algoritma == ALGORITMA[0]:
+        norma = np.linalg.norm(z, axis=1) * np.linalg.norm(q)
+        skor = z @ q / np.where(norma == 0, 1, norma)
+    else:
+        skor = 1 / (1 + np.linalg.norm(z - q, axis=1))
+    idx = kandidat if i is None else kandidat[kandidat != i]
+    idx = idx[np.argsort(-skor[idx], kind="stable")][:n]
+    return idx, skor[idx]
+
+
+def cocok_genre(df, i, idx):
+    """Persentase rekomendasi yang punya minimal 1 genre sama."""
+    asal = df.at[i, "set_genre"] - {"indonesian"}
+    if not asal or len(idx) == 0:
+        return np.nan
+    return 100 * np.mean([bool(asal & df.at[j, "set_genre"]) for j in idx])
+
+
+st.markdown("""<style>
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+html,body,.stApp,[class*="css"]{font-family:'Inter','Segoe UI',sans-serif}
+.stApp{background:linear-gradient(180deg,#1f4d3a 0,#121212 400px) no-repeat #121212}
+[data-testid="stHeader"]{background:transparent}
+#MainMenu,footer{visibility:hidden}
+.block-container{padding-top:2.5rem;padding-bottom:120px;max-width:1300px}
+h2,h3{color:#fff!important;font-weight:700!important;letter-spacing:-.3px}
+
+/* ===== Sidebar ===== */
+[data-testid="stSidebar"]{background:#000;border-right:1px solid #1a1a1a}
+.merek{display:flex;align-items:center;gap:10px;font-size:20px;font-weight:800;color:#fff;margin:6px 0 18px}
+.merek .logo{width:36px;height:36px;border-radius:50%;background:#1DB954;color:#000;display:flex;align-items:center;justify-content:center;font-size:20px}
+[data-testid="stSidebar"] [role="radiogroup"] label{width:100%;padding:11px 14px;border-radius:8px;transition:.15s;border-left:3px solid transparent}
+[data-testid="stSidebar"] [role="radiogroup"] label:hover{background:#181818}
+[data-testid="stSidebar"] [role="radiogroup"] label p{color:#b3b3b3;font-weight:600}
+[data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked){background:#282828;border-left-color:#1DB954}
+[data-testid="stSidebar"] [role="radiogroup"] label:has(input:checked) p{color:#fff}
+[data-testid="stSidebar"] [role="radiogroup"] label>div:first-child{display:none}
+
+/* ===== Hero & kartu statistik ===== */
+.hero{padding:14px 0 6px}
+.hero small{color:#1DB954;font-weight:700;letter-spacing:1.6px;font-size:12px}
+.hero .judul-besar{font-size:44px;font-weight:800;color:#fff;line-height:1.1;margin:6px 0 8px}
+.hero p{color:#d0d0d0;max-width:680px;margin:0}
+.kartu{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:14px;margin:16px 0 20px}
+.kartu div{background:rgba(255,255,255,.06);border-radius:12px;padding:16px;transition:.2s}
+.kartu div:hover{background:rgba(255,255,255,.11)}
+.kartu span,.sub{color:#b3b3b3;font-size:13px}
+.kartu b{display:block;font-size:28px;color:#fff}
+
+/* ===== Cover, baris, kartu lagu ===== */
+.cover{flex:none;border-radius:6px;display:flex;align-items:center;justify-content:center;font-weight:800;color:rgba(255,255,255,.92);box-shadow:0 4px 12px rgba(0,0,0,.4)}
+.baris{display:flex;align-items:center;gap:12px;background:rgba(255,255,255,.04);border-radius:8px;padding:8px 14px;margin-bottom:6px;transition:.15s}
+.baris:hover{background:rgba(255,255,255,.1)}
+.baris .no{width:20px;text-align:center}
+.nama{flex:1;min-width:0;color:#fff;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nama .sub{font-weight:400;overflow:hidden;text-overflow:ellipsis}
+.bar{width:28%;height:6px;background:#3a3a3a;border-radius:3px;overflow:hidden}
+.bar i{display:block;height:100%;background:#1DB954;border-radius:3px}
+.bar i.abu{background:#8a8a8a}
+.nilai{width:52px;text-align:right;color:#1DB954;font-weight:700}
+.jml{width:46px;text-align:right;color:#b3b3b3;font-weight:600}
+.label{width:130px;color:#ddd;font-size:14px}
+.putar-btn{flex:none;width:34px;height:34px;border-radius:50%;background:#1DB954;color:#000!important;display:flex;align-items:center;justify-content:center;text-decoration:none!important;font-size:12px;transition:.15s}
+.putar-btn:hover{transform:scale(1.1);background:#1ed760}
+.unggul{display:flex;gap:20px;align-items:center;background:linear-gradient(135deg,#1b4d33,#181818);border:1px solid #1DB954;border-radius:14px;padding:18px 20px;margin:4px 0 14px}
+.unggul small{color:#1DB954;font-weight:700;letter-spacing:.5px}
+.unggul .judul{font-size:24px;font-weight:800;color:#fff;margin:4px 0}
+.unggul a{color:#1DB954}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:16px;margin:8px 0 16px}
+.tile{display:block;background:#181818;border-radius:10px;padding:14px;transition:.2s;text-decoration:none!important}
+.tile:hover{background:#2a2a2a;transform:translateY(-3px)}
+.tile .cover{width:100%;aspect-ratio:1;font-size:46px;border-radius:8px;margin-bottom:10px;box-shadow:0 8px 22px rgba(0,0,0,.55)}
+.tile .t{color:#fff;font-weight:700;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile .sub{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:8px}
+.tile .mini{display:flex;align-items:center;gap:8px}
+.tile .mini span{color:#1DB954;font-weight:700;font-size:12px}
+.ringkas{background:rgba(255,255,255,.06);border-left:4px solid #1DB954;border-radius:8px;padding:12px 16px;margin:10px 0;color:#ddd}
+.langkah{color:#c8c8c8;font-size:14px;margin-bottom:6px}
+.langkah b{color:#1DB954}
+.legenda{color:#b3b3b3;font-size:12px;text-align:center;margin:2px 0 10px}
+
+/* ===== Bar "Sedang dipilih" di bawah ===== */
+.pemutar{position:fixed;left:0;right:0;bottom:0;z-index:999;display:flex;align-items:center;gap:14px;background:#181818;border-top:1px solid #2a2a2a;padding:10px 28px 10px 350px}
+.pemutar .t{color:#fff;font-weight:700}
+.pemutar .info{flex:1;min-width:0}
+.pemutar .buka{background:#1DB954;color:#000!important;font-weight:700;border-radius:20px;padding:8px 18px;text-decoration:none!important;font-size:13px}
+.pemutar .buka:hover{background:#1ed760}
+@media(max-width:900px){.pemutar{padding-left:16px}.hero .judul-besar{font-size:30px}.unggul{flex-direction:column;align-items:flex-start}}
+</style>""", unsafe_allow_html=True)
+
+
+def html(isi):
+    st.markdown(isi, unsafe_allow_html=True)
+
+
+def bar(persen, kelas=""):
+    persen = max(0, min(100, persen))
+    return f'<div class="bar" style="flex:1"><i class="{kelas}" style="width:{persen:.0f}%"></i></div>'
+
+
+def hero(kecil, judul, deskripsi):
+    html(f'<div class="hero"><small>{kecil}</small><div class="judul-besar">{judul}</div><p>{deskripsi}</p></div>')
+
+
+if not DATA.exists():
+    st.error(f"File {DATA} tidak ditemukan.")
+    st.stop()
+df, z = muat(str(DATA))
+semua = np.arange(len(df))
+genre_semua = df["set_genre"].explode().dropna()
+genre_semua = genre_semua[genre_semua != "indonesian"]
+daftar_genre = sorted(genre_semua.unique())
+
+
+def cover(j, ukuran=None):
+    """Cover album buatan: warna gradien tetap per artis + huruf pertama."""
+    nama = str(df.at[j, "artists"])
+    h = zlib.crc32(nama.encode("utf-8")) % 360
+    huruf = escape(nama.strip()[:1].upper() or "?")
+    gaya = f"width:{ukuran}px;height:{ukuran}px;font-size:{ukuran // 2}px;" if ukuran else ""
+    return (f'<div class="cover" style="{gaya}background:linear-gradient(135deg,'
+            f'hsl({h},65%,42%),hsl({(h + 50) % 360},70%,22%))">{huruf}</div>')
+
+
+def _lagu_bergenre():
+    return df.index[df["set_genre"].apply(lambda s: bool(s - {"indonesian"}))].to_numpy()
+
+
+@st.cache_data
+def evaluasi(n, alg):
+    """Rata-rata % rekomendasi yang segenre, diuji pada SEMUA lagu bergenre spesifik."""
+    punya = _lagu_bergenre()
+    return float(np.nanmean([cocok_genre(df, a, rekomendasi(z, a, n, alg, semua)[0]) for a in punya]))
+
+
+@st.cache_data
+def tebak_acak():
+    """Pembanding: peluang sebuah lagu acak segenre dengan lagu asal (nilai harapan eksak)."""
+    sets = df["set_genre"].tolist()
+    hasil = []
+    for a in _lagu_bergenre():
+        asal = sets[a] - {"indonesian"}
+        cocok = sum(bool(asal & sets[j]) for j in range(len(sets)) if j != a)
+        hasil.append(100 * cocok / (len(sets) - 1))
+    return float(np.mean(hasil))
+
+
+CARA_KERJA = """
+**Cara kerja sistem**
+1. **Data**: tiap lagu punya 9 angka fitur audio Spotify (energi, keceriaan, akustik, tempo, dll).
+2. **Penyamaan skala**: semua fitur distandarkan (z-score) agar tempo/loudness tidak mendominasi.
+3. **Titik acuan**: lagu yang Anda pilih, atau rata-rata lagu di genre yang dipilih.
+4. **Hitung kemiripan** ke semua lagu lain, urutkan, lalu tampilkan yang teratas.
+   - *Cosine Similarity*: membandingkan **pola** karakter (arah profil).
+   - *KNN (Euclidean)*: membandingkan **jarak** angka profil.
+5. **Penilaian di halaman perbandingan**: untuk setiap lagu bergenre, dicek berapa persen
+   rekomendasinya punya minimal satu genre yang sama. Hasilnya dibandingkan dengan **tebak acak**
+   agar jelas seberapa jauh algoritma lebih baik dari menebak.
+
+*Keterbatasan:* kecocokan genre hanya ukuran pendekatan. Dua lagu bisa terdengar mirip walau beda label genre.
+"""
+
+
+def url_spotify(j, embed=False):
+    jalur = "embed/track" if embed else "track"
+    return f"https://open.spotify.com/{jalur}/{df.at[j, 'track_id']}"
+
+
+def pemutar(j):
+    if hasattr(st, "iframe"):
+        st.iframe(url_spotify(j, True), height=152)
+    else:
+        components.iframe(url_spotify(j, True), height=152)
+
+
+def tingkat(s):
+    return "Sangat mirip" if s >= 0.8 else "Mirip" if s >= 0.5 else "Cukup mirip"
+
+
+def genre_teks(j, utama=None):
+    """Genre yang sedang dipilih ditaruh paling depan agar filter terlihat bekerja."""
+    g = sorted(df.at[j, "set_genre"] - {"indonesian"}, key=lambda x: (x != utama, x))
+    return ", ".join(g[:3]) or "genre umum Indonesia"
+
+
+def baris_lagu(j, no=None, skor=None, ket=""):
+    nomor = f'<span class="sub no">{no}</span>' if no is not None else ""
+    kanan = (f'{bar(skor * 100)}<span class="nilai">{skor:.2f}</span>' if skor is not None
+             else '<div style="flex:1"></div>')
+    html(f'<div class="baris">{nomor}{cover(j, 44)}'
+         f'<div class="nama">{escape(str(df.at[j, "artists"]))}<div class="sub">{escape(ket)}</div></div>'
+         f'{kanan}<a class="putar-btn" href="{url_spotify(j)}" target="_blank" title="Buka di Spotify">\u25B6</a></div>')
+
+
+def daftar_lagu(idx, skor, mulai=1, label=False, utama=None, kembar=frozenset()):
+    for no, (j, s) in enumerate(zip(idx, skor), mulai):
+        ket = f"{genre_teks(j, utama)} \u00B7 {tingkat(s)}" if label else genre_teks(j, utama)
+        if j in kembar:
+            ket += " \u00B7 \u2713 juga dipilih algoritma lain"
+        baris_lagu(j, no, s, ket)
+
+
+def kartu_lagu(idx, skor, utama=None):
+    isi = ""
+    for j, s in zip(idx, skor):
+        isi += (f'<a class="tile" href="{url_spotify(j)}" target="_blank">{cover(j)}'
+                f'<div class="t">{escape(str(df.at[j, "artists"]))}</div>'
+                f'<div class="sub">{escape(genre_teks(j, utama))}</div>'
+                f'<div class="mini">{bar(s * 100)}<span>{s:.2f}</span></div></a>')
+    html(f'<div class="grid">{isi}</div>')
+
+
+def bar_pemutar(j):
+    html(f'<div class="pemutar">{cover(j, 52)}<div class="info">'
+         f'<div class="t">{escape(str(df.at[j, "artists"]))}</div>'
+         f'<div class="sub">Sedang dipilih \u00B7 {escape(genre_teks(j))}</div></div>'
+         f'<a class="buka" href="{url_spotify(j)}" target="_blank">Buka di Spotify</a></div>')
+
+
+def radar(pil, rata, ukuran=300):
+    """Radar chart SVG: profil lagu pilihan (hijau) vs rata-rata dataset (abu-abu)."""
+    c, r = ukuran / 2, ukuran / 2 - 46
+    sudut = [-math.pi / 2 + 2 * math.pi * k / len(RADAR) for k in range(len(RADAR))]
+
+    def poly(nilai):
+        out = []
+        for f, a in zip(RADAR, sudut):
+            v = max(0.0, min(1.0, float(nilai[f])))
+            out.append(f"{c + r * v * math.cos(a):.1f},{c + r * v * math.sin(a):.1f}")
+        return " ".join(out)
+
+    svg = ""
+    for lv in (0.25, 0.5, 0.75, 1):
+        titik = " ".join(f"{c + r * lv * math.cos(a):.1f},{c + r * lv * math.sin(a):.1f}" for a in sudut)
+        svg += f'<polygon points="{titik}" fill="none" stroke="#3a3a3a" stroke-width="1"/>'
+    for nama, a in zip(NAMA_RADAR, sudut):
+        x2, y2 = c + r * math.cos(a), c + r * math.sin(a)
+        lx, ly = c + (r + 24) * math.cos(a), c + (r + 24) * math.sin(a) + 4
+        svg += f'<line x1="{c:.1f}" y1="{c:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="#2a2a2a"/>'
+        svg += f'<text x="{lx:.1f}" y="{ly:.1f}" fill="#b3b3b3" font-size="11" text-anchor="middle">{nama}</text>'
+    svg += f'<polygon points="{poly(rata)}" fill="rgba(180,180,180,.15)" stroke="#9a9a9a" stroke-width="1.5"/>'
+    svg += f'<polygon points="{poly(pil)}" fill="rgba(29,185,84,.35)" stroke="#1DB954" stroke-width="2"/>'
+    return f'<svg viewBox="0 0 {ukuran} {ukuran}" style="width:100%;max-width:340px;display:block;margin:auto">{svg}</svg>'
+
+
+def peta_genre():
+    jumlah = genre_semua.value_counts().head(8)
+    puncak = jumlah.max()
+    for g, c in jumlah.items():
+        html(f'<div class="baris"><span class="label">{escape(str(g))}</span>'
+             f'{bar(c / puncak * 100)}<span class="jml">{c}</span></div>')
+
+
+CUKUP_GENRE = "Cukup genre saja"
+
+
+def cari_form(kunci_form):
+    """Pilih genre; daftar lagu hanya berisi lagu di genre itu + 1 pilihan 'Cukup genre saja'."""
+    jumlah = genre_semua.value_counts()
+    a, b, c = st.columns([2, 3, 1])
+    genre = a.selectbox("1. Pilih genre", list(jumlah.index) + ["Semua genre"],
+                        format_func=lambda g: f"{g} ({jumlah[g]} lagu)" if g in jumlah else g,
+                        key=f"{kunci_form}_genre")
+    kandidat = semua
+    if genre != "Semua genre":
+        kandidat = semua[df["set_genre"].map(lambda s: genre in s).to_numpy()]
+    judul = sorted(df.loc[kandidat, "artists"].astype(str))
+    lagu = b.selectbox(f"2. Pilih lagu acuan ({len(judul)} lagu di genre ini)", [CUKUP_GENRE] + judul,
+                       key=f"{kunci_form}_lagu_{genre}")  # key per genre: pilihan lama tidak 'nyangkut'
+    n = c.selectbox("Jumlah", [5, 10, 20], index=1, key=f"{kunci_form}_n")
+    if lagu == CUKUP_GENRE:
+        i, q = None, z[kandidat].mean(axis=0)
+        acuan = "semua genre" if genre == "Semua genre" else f"genre {genre}"
+    else:
+        i = int(df.index[df["artists"].astype(str) == lagu][0])
+        q, acuan = z[i], lagu
+    return i, q, n, kandidat, acuan, genre
+
+
+def profil_audio(i, kandidat, kolom):
+    pilihan = df.loc[kandidat, kolom].mean() if i is None else df.loc[i, kolom]
+    return pilihan, df[kolom].mean()
+
+
+def ciri_khas(pilihan, rata):
+    """Kalimat ringkas: 2 sifat yang paling menonjol dibanding rata-rata."""
+    urut = sorted(FITUR_UTAMA, key=lambda f: -abs(pilihan[f] - rata[f]))[:2]
+    bagian = [("lebih " if pilihan[f] >= rata[f] else "kurang ") + FITUR_UTAMA[f][1] for f in urut]
+    return "Dibanding rata-rata lagu Indonesia, pilihan ini " + " dan ".join(bagian) + "."
+
+
+# ======================= SIDEBAR =======================
+st.sidebar.markdown('<div class="merek"><span class="logo">\u266B</span>Musik Indonesia</div>',
+                    unsafe_allow_html=True)
+menu = st.sidebar.radio("Menu", MENU, format_func=lambda m: f"{IKON[m]}  {m}", label_visibility="collapsed")
+st.sidebar.caption("Mencari lagu dengan karakter suara yang mirip (9 fitur audio Spotify). "
+                   "Skor 1.00 = sangat mirip.")
+
+# ======================= HALAMAN REKOMENDASI =======================
+if menu == MENU[0]:
+    hero("REKOMENDASI MUSIK INDONESIA", "Temukan Lagu yang Mirip",
+         "Pilih genre, pilih lagu favorit (opsional), lalu lihat lagu-lagu dengan karakter suara paling mirip.")
+    artis = df["artists"].str.rsplit(" - ", n=1).str[-1].nunique()
+    html('<div class="kartu">' + "".join(
+        f"<div><span>{k}</span><b>{v}</b></div>" for k, v in (
+            ("Total lagu", len(df)), ("Artis", artis), ("Genre unik", len(daftar_genre)),
+            ("Rata-rata tempo", f"{df['tempo'].mean():.0f} BPM"))) + "</div>")
+    with st.expander("Bagaimana sistem ini bekerja?"):
+        st.markdown(CARA_KERJA)
+    i, q, n, kandidat, acuan, genre = cari_form("rek")
+    tampil = st.radio("Tampilan hasil", ["Daftar", "Kartu"], horizontal=True, key="rek_tampilan")
+    idx, skor = rekomendasi(z, i, n, ALGORITMA[0], kandidat, q)
+    pilihan, rata = profil_audio(i, kandidat, list(FITUR_UTAMA))
+    pil_r, rata_r = profil_audio(i, kandidat, RADAR)
+    kiri, kanan = st.columns([1.5, 1])
+    with kiri:
+        st.subheader(f"Rekomendasi untuk {acuan}")
+        if len(idx):
+            j, s = idx[0], skor[0]
+            html(f'<div class="unggul">{cover(j, 112)}<div><small>\u2B50 PALING MIRIP</small>'
+                 f'<div class="judul">{escape(str(df.at[j, "artists"]))}</div>'
+                 f'<div class="sub">{escape(genre_teks(j, genre))} \u00B7 {tingkat(s)} (skor {s:.2f}) \u00B7 '
+                 f'<a href="{url_spotify(j)}" target="_blank">Buka di Spotify \u25B6</a></div></div></div>')
+            if tampil == "Daftar":
+                daftar_lagu(idx[1:], skor[1:], mulai=2, label=True, utama=genre)
+            else:
+                kartu_lagu(idx[1:], skor[1:], utama=genre)
+        else:
+            st.info("Belum ada lagu yang bisa direkomendasikan untuk pilihan ini.")
+    putar = None
+    with kanan:
+        st.subheader("Dengarkan")
+        putar = st.selectbox("Pilih lagu", list(idx) if i is None else [i, *idx],
+                             format_func=lambda j: df.at[j, "artists"], label_visibility="collapsed")
+        if putar is not None:
+            pemutar(putar)
+            favorit = st.session_state["favorit"]
+            if int(putar) in favorit:
+                st.caption("\u2764\uFE0F Lagu ini sudah ada di Favorit.")
+            elif st.button("\u2764\uFE0F Simpan ke Favorit", key="fav_simpan"):
+                favorit.append(int(putar))
+                st.toast("Disimpan ke Favorit")
+        st.subheader("Kenapa lagu ini cocok?")
+        html(f'<div class="ringkas">{escape(ciri_khas(pilihan, rata))}</div>')
+        html(radar(pil_r, rata_r))
+        html('<div class="legenda">\U0001F7E9 pilihan Anda &nbsp;&nbsp; \u2B1C rata-rata semua lagu</div>')
+        for f, (nama_f, _) in FITUR_UTAMA.items():
+            html(f'<div class="baris"><span class="label">{nama_f}</span>'
+                 f'<div style="flex:1;display:grid;gap:4px">{bar(pilihan[f] * 100)}'
+                 f'{bar(rata[f] * 100, "abu")}</div></div>')
+    st.subheader("Genre terpopuler di dataset")
+    peta_genre()
+    if putar is not None:
+        bar_pemutar(putar)
+
+# ======================= HALAMAN PERBANDINGAN =======================
+elif menu == MENU[1]:
+    hero("PENGGALIAN DATA", "Algoritma Mana yang Lebih Akurat?",
+         'Dua cara menghitung "mirip" diadu: <b>Cosine Similarity</b> ' + PENJELASAN[ALGORITMA[0]] +
+         ' dan <b>KNN (Euclidean)</b> ' + PENJELASAN[ALGORITMA[1]] + '.')
+    st.subheader("1. Atur contoh")
+    i, q, n, kandidat, acuan, genre = cari_form("banding")
+    sig = (genre, acuan, n)  # bila pilihan berubah, hasil lama disembunyikan sampai tombol ditekan lagi
+    st.subheader("2. Jalankan perbandingan")
+    if st.button("\u2696\uFE0F Bandingkan sekarang", type="primary", key="banding_klik"):
+        st.session_state["banding_sig"] = sig
+
+    if st.session_state.get("banding_sig") != sig:
+        st.info("Atur contoh di atas, lalu tekan **Bandingkan sekarang**. Sistem akan menguji kedua algoritma "
+                "pada semua lagu bergenre dan menunjukkan mana yang lebih akurat.")
+        with st.expander("Bagaimana sistem ini bekerja?"):
+            st.markdown(CARA_KERJA)
+    else:
+        with st.spinner("Menguji kedua algoritma pada semua lagu bergenre..."):
+            skor_eval = {alg: evaluasi(n, alg) for alg in ALGORITMA}
+            acak = tebak_acak()
+            hasil = [rekomendasi(z, i, n, alg, kandidat, q) for alg in ALGORITMA]
+        menang = max(skor_eval, key=skor_eval.get)
+        selisih = abs(skor_eval[ALGORITMA[0]] - skor_eval[ALGORITMA[1]])
+
+        st.subheader("3. Hasil: mana yang lebih akurat?")
+        kesimpulan = ("Kedua algoritma hasilnya hampir sama." if selisih < 1 else
+                      f"<b>{menang}</b> lebih akurat ({selisih:.1f} poin di atas yang lain).")
+        html(f'<div class="ringkas">\U0001F3C6 {kesimpulan} Hasil terbaik {skor_eval[menang] - acak:.0f} poin di atas tebak acak.</div>')
+        for nama_bar, nilai, kelas in [(alg, skor_eval[alg], "") for alg in ALGORITMA] + [("Tebak acak", acak, "abu")]:
+            tanda = " \U0001F3C6" if nama_bar == menang and selisih >= 1 else ""
+            html(f'<div class="baris"><span class="label" style="width:170px">{nama_bar}{tanda}</span>'
+                 f'{bar(nilai, kelas)}<span class="nilai" style="width:64px">{nilai:.1f}%</span></div>')
+        st.caption(f"Cara menilai: {len(_lagu_bergenre())} lagu bergenre diuji, masing-masing dicari {n} lagu mirip. "
+                   "Angka = % rekomendasi yang punya minimal 1 genre sama dengan lagu asal. "
+                   "Ini ukuran pendekatan, bukan kepuasan pendengar.")
+
+        kembar = set(hasil[0][0]) & set(hasil[1][0])
+        st.subheader(f"Contoh hasil untuk {acuan}")
+        st.markdown(f"**{len(kembar)} dari {n}** lagu dipilih oleh kedua algoritma (ditandai \u2713). "
+                    "Makin banyak yang sama, makin kecil bedanya dalam praktik.")
+        for kolom, alg, (idx, skor) in zip(st.columns(2), ALGORITMA, hasil):
+            with kolom:
+                st.markdown(f"**{alg}**" + (" \U0001F3C6" if alg == menang and selisih >= 1 else ""))
+                daftar_lagu(idx, skor, utama=genre, kembar=kembar)
+        st.caption("Skor kedua algoritma beda skala, jadi bandingkan urutannya saja, bukan angkanya.")
+        with st.expander("Bagaimana sistem ini bekerja?"):
+            st.markdown(CARA_KERJA)
+
+# ======================= HALAMAN FAVORIT =======================
+else:
+    hero("KOLEKSI KAMU", "Lagu Favorit",
+         "Simpan lagu dari halaman Rekomendasi. Sistem lalu mencari lagu lain yang cocok dengan selera kamu.")
+    fav = st.session_state["favorit"]
+    if not fav:
+        st.info("Belum ada favorit. Buka menu Rekomendasi Lagu, dengarkan sebuah lagu, "
+                "lalu tekan Simpan ke Favorit.")
+    else:
+        st.subheader(f"{len(fav)} lagu tersimpan")
+        for j in list(fav):
+            kiri_f, kanan_f = st.columns([10, 2])
+            with kiri_f:
+                baris_lagu(j, ket=genre_teks(j))
+            with kanan_f:
+                if st.button("Hapus", key=f"fav_hapus_{j}"):
+                    fav.remove(j)
+                    st.rerun()
+        st.subheader("Rekomendasi dari selera kamu")
+        st.caption("Dihitung dari rata-rata karakter audio semua lagu favorit (favorit sendiri tidak ikut ditampilkan).")
+        n_fav = st.selectbox("Jumlah rekomendasi", [5, 10, 20], index=1, key="fav_n")
+        q_fav = z[fav].mean(axis=0)
+        kandidat_fav = np.setdiff1d(semua, fav)
+        idx_f, skor_f = rekomendasi(z, None, n_fav, ALGORITMA[0], kandidat_fav, q_fav)
+        daftar_lagu(idx_f, skor_f, label=True)
+        bar_pemutar(fav[-1])
